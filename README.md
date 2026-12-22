@@ -1,91 +1,178 @@
-# Linewatch 設備後台
+# Linewatch
 
-繁體中文設備監測作品集。一條虛構風琴紙燈線、三座工位，從負載變化到工單結案都可重現。設備、負載、門檻與維護紀錄完全合成。
+[![Linewatch CI](https://github.com/hakuei0115/linewatch-demo/actions/workflows/linewatch.yml/badge.svg?branch=main&event=push)](https://github.com/hakuei0115/linewatch-demo/actions/workflows/linewatch.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-2563eb.svg)](LICENSE)
 
-![設備總覽與負載趨勢](docs/desktop.png)
+**Linewatch 是一套繁體中文設備監測與維護工單系統。** 在一條模擬的風琴紙燈生產線上，你可以重播負載變化、追查告警、安排復檢，最後匯出處理紀錄。三台設備的資料都由程式合成，無須連接硬體。
 
-## 快速啟動
+[快速開始](#快速開始) · [試跑一張工單](#試跑一張工單) · [系統架構](#系統架構) · [REST API](docs/api.md) · [貢獻指南](CONTRIBUTING.md)
 
-需要 Node.js 22 LTS（建議 22.22 以上）及可執行 Linux 容器的 Docker Compose v2 以上。首次在專案根目錄執行：
+![設備總覽顯示三台設備，選取的折頁壓輪已超過負載告警門檻](docs/desktop.png)
+
+## 功能
+
+- **監測與重播**　切換折頁壓輪、紙帶送料與貼合壓台，拖曳時間軸，比對最近 60 筆採樣值、平滑值和告警門檻。
+- **工單追蹤**　同一筆告警只能開一張工單。設備復原後才能確認復檢並結案。
+- **歷史查詢與匯出**　依設備、事件類型或工單階段篩選。CSV 會匯出查詢當時所有符合條件的紀錄，包含其他分頁。
+- **角色與工作空間**　操作員和唯讀者共用同一份進度。不同工作空間各自保存設備狀態、事件與工單。
+
+<details>
+<summary>查看登入、工單結案與手機版畫面</summary>
+
+![輸入帳號與密碼的登入頁](docs/login.png)
+![折頁壓輪復原後的已結案工單與歷程](docs/workorder.png)
+<img src="docs/mobile.png" width="390" alt="手機版在負載趨勢圖上方提供工位切換">
+
+</details>
+
+## 快速開始
+
+準備 Git 與 Node.js 22.13 以上版本。先取得原始碼並建立本機設定，再選用 Docker Compose 或本機服務啟動。
 
 ```sh
+git clone https://github.com/hakuei0115/linewatch-demo.git
+cd linewatch-demo
 node scripts/init.mjs
+```
+
+初始化程式會建立 `.env`，隨機產生兩組登入密碼和服務金鑰。若檔案已存在，程式會原樣保留。請勿將密碼貼進議題、截圖或提交。
+
+### 使用 Docker Compose
+
+需要能執行 Linux 容器的 Docker 與支援 `--wait` 的 Compose。執行下列指令即可建置前端、啟動五個服務並等待健康檢查完成。
+
+```sh
 docker compose up --build -d --wait
 ```
 
-開啟 **http://127.0.0.1:4173**。初始化會建立本機專用的 `.env`，以獨立亂數產生資料庫、Redis、JWT 與兩組使用者密碼。以帳號 **operator** 與該檔的 OP_PASSWORD 登入；唯讀帳號 **viewer** 使用 VIEW_PASSWORD。現有檔案會保留。請將此檔限於操作人員存取，不要貼到截圖、終端紀錄或提交中。帳密只在空資料庫首次建立，修改環境變數不會覆寫現有帳號。
+開啟 [http://127.0.0.1:4173](http://127.0.0.1:4173)，使用下表的帳號和本機 `.env` 中對應的密碼登入。
 
-使用 `docker compose down` 停止，MariaDB 資料與 Redis 會話留在具名卷。升級採獨立資料庫，舊版 SQLite 保留原處，此版沒有自動匯入工具。
+| 帳號 | 密碼欄位 | 可用操作 |
+| --- | --- | --- |
+| `operator` | `OP_PASSWORD` | 瀏覽與匯出、模擬負載、處理工單、重置展示 |
+| `viewer` | `VIEW_PASSWORD` | 瀏覽、重播、查詢與匯出 |
 
-## 本機程序替代方案
+執行 `docker compose ps` 查看服務狀態，或用 `docker compose logs api` 檢查 API 啟動紀錄。結束時執行 `docker compose down`，具名資料卷會保留。
 
-在本次交付的 Windows 整合目錄，可使用已備妥於忽略目錄的可攜版服務：
+### 使用本機服務
+
+已有 MariaDB 11.4 與 Redis 7.4 時，可直接用 Node.js 執行 API 和合成設備服務。
+
+1. 在 MariaDB 建立字元集為 `utf8mb4` 的 `linewatch` 資料庫，讓專用帳號能在此庫建表、建立外鍵及讀寫資料。
+2. 確認 Redis 已設定密碼。在 `.env` 填入兩個服務的連線設定，詳見[環境變數](#環境變數)。
+3. 執行下列指令。API 會建立資料表並在帳號表為空時建立兩個帳號，登入網址與上方相同。
+
+```sh
+npm ci
+npm start
+```
+
+<details>
+<summary>Windows 可攜版服務與額外的展示空間</summary>
+
+將 `MARIADB_HOME` 指向含 `bin` 的 Windows 版 MariaDB 目錄，`REDIS_EXE` 指向 Redis 伺服器執行檔。這些程式需自行準備。啟動器會檢查密碼格式，請使用初始化程式產生的 `.env`。
 
 ```powershell
 npm ci
-npm run init
 npm run build
 npm run local:windows
 ```
 
-前往相同網址，按 Ctrl+C 停止本次程序。啟動器只監聽回環，預設 MariaDB 43316、Redis 46379、設備服務 4175，資料寫在 `.local/native-v2`。需要自行取得二進位的新副本可用 MARIADB_HOME 指定含 bin 的 Windows MariaDB 目錄、REDIS_EXE 指定 Redis 伺服器程式；二進位均未納入 Git。本機驗證使用 MariaDB 11.4.5 及 Microsoft 封存的 Windows Redis 3.2.100，相容性測試限回環；常規環境使用 Compose 的 Redis 7.4。
+啟動器預設在本機使用 MariaDB `43316`、Redis `46379` 和設備服務 `4175`，資料保存在 `.local/native-v2`。按 Ctrl+C 停止服務。
 
-使用自行管理的 MariaDB 11.4、Redis 7.4 時，建立專屬 UTF-8 資料庫 linewatch，授權專用帳號 linewatch 在該庫建表與讀寫，設定 Redis 密碼。在 .env 設好連線後執行 `npm ci`、`npm start`。此命令建置前端並同時啟動 API 與獨立合成設備程序。原生 API 同時供應已建置的靜態資產。若要建立另一個獨立空間，在可直連該資料庫的已安裝副本執行 `node --env-file=.env scripts/space.mjs bench`，產生 bench-operator、bench-viewer 及本機帳密檔；同一對帳號可交接同一空間。
+若 Node.js 能直連已初始化的 MariaDB，可執行 `node --env-file=.env scripts/space.mjs bench` 建立獨立空間。新帳號為 `bench-operator` 和 `bench-viewer`，密碼保存在 `.local/` 下由指令提示的檔案。
 
-| 環境設定 | 用途 |
-|---|---|
-| DB_PASSWORD、DB_ROOT_PASSWORD、REDIS_PASSWORD、JWT_SECRET | 由初始化產生。JWT 使用 32 bytes 隨機金鑰；更換後須重新登入 |
-| OP_PASSWORD、VIEW_PASSWORD | 首次建立兩個角色的獨立密碼 |
-| WEB_PORT、PUBLIC_ORIGIN | 對外回環連接埠和完整來源；原生程序自訂時 PORT 與 WEB_PORT 須一致 |
-| DB_HOST、DB_PORT、DB_NAME、DB_USER；REDIS_HOST、REDIS_PORT | 原生服務連線設定；Compose 使用內部服務名稱 |
-| DEVICE_URL、DEVICE_PORT | 原生模式預設 http://127.0.0.1:4175 |
-| SESSION_SECONDS | 原生模式有效期，預設 1800 秒，可設 1–86400 |
+</details>
 
-## 操作與權限
+從舊版升級時，原有 SQLite 檔案會保留。新版使用獨立的 MariaDB 資料庫，不會自動匯入舊資料。
 
-| 功能 | 操作員 | 唯讀者 |
-|---|---|---|
-| 登入、登出、切換設備、重播、查看與匯出歷史 | ✓ | ✓ |
-| 注入偏移、回復基準、開單／送檢／結案、重置所屬空間 | ✓ | — |
+## 試跑一張工單
 
-1. 登入後選「折頁壓輪」，重播最近 60 點，對照 54 N 告警線與 51 N 復原線。前端重播只移動讀取位置。
-2. 在「維護工單」建立工單 → 開始處理 → 送交復檢。按「回復基準」加入 12 點後，確認復檢並結案。其他設備可用「注入偏移」重現告警。
-3. 在總覽查事件；用設備、類型篩選，翻頁或下載 CSV。工單歷程另可按設備與階段篩選、分頁及下載。手機由左上角開啟導覽。
-4. 登出，再使用唯讀帳號登入以檢視同一空間。重置只影響目前帳號所屬空間。
+**折頁壓輪從第 46 筆採樣開始偏移，為什麼到第 50 筆才告警？** 用 `operator` 登入初始班次，按下「重播」就能看到負載變化。
 
-![空白登入畫面](docs/login.png)
-![復原後結案與工單歷程](docs/workorder.png)
-<img src="docs/mobile.png" width="390" alt="手機設備總覽">
+| 步驟 | 操作 | 預期結果 |
+| --- | --- | --- |
+| 1 | 在「設備總覽」選取「折頁壓輪」，查看第 48 至 50 筆採樣 | 平滑負載連續三筆達到 54 N，觸發一次告警 |
+| 2 | 前往「維護工單」，依序選「建立維護工單」、「開始處理」、「送交復檢」 | 工單進入待復檢，告警仍在時無法結案 |
+| 3 | 選「回復基準」，再選「確認復檢並結案」 | 新增 12 筆採樣，負載回穩，工單 `FL-02/001` 結案 |
+| 4 | 在「設備工單歷程」選「查事件」，類型選「工單」 | 可查看四筆階段紀錄，並用「匯出 CSV」下載 |
 
-## 架構及獨立規則
+想再試一次，可在其他設備選「注入偏移」。**「重置展示」會清除目前空間的事件和工單**，同一空間的其他使用者也會看到初始班次。
+
+## 系統架構
 
 ```mermaid
 flowchart LR
-  UI[Vue 3 / TypeScript / Element Plus] --> Stores[Pinia 身分、設備、歷史查詢]
-  Stores --> Web[Web / Nginx]
-  Web --> API[Node REST API]
-  API --> Device[獨立合成設備服務]
-  API --> SQL[(MariaDB)]
-  API --> Cache[(Redis)]
+    UI["Vue 3 · TypeScript<br/>Element Plus · Pinia"] -->|HTTP| Web["Web · Nginx"]
+    Web -->|REST| API["Node.js API"]
+    API -->|請求採樣批次| Device["合成設備服務"]
+    API -->|交易讀寫| DB[("MariaDB")]
+    API -->|登入狀態與快取| Cache[("Redis")]
 ```
 
-工位各自使用固定種子 7319–7321。讀值由基準、正弦波與小幅可重現擾動合成。折頁壓輪從第 46 點加入 13 N 偏移。平滑值為本點 30% 加前次平滑值 70%；連續三點達到基準 + 8 N 告警，連續四點低於或等於告警線 − 3 N 解除。這些規則只用於示範。合成服務按需產生確定性批次，由 API 提交後才推進模擬時鐘。
+[Compose](compose.yaml) 只將 Web 連接埠綁定至本機。直接使用 Node.js 啟動時，API 也會提供建置好的前端檔案。
 
-MariaDB 遷移建立帳號、空間、工位、最近 60 點採樣、事件、工單與階段歷程。所有寫入在空間列鎖與版本比對下完成；唯一約束防止同一設備告警重複開單。Redis 保存有 TTL 的登入會話及 60 秒版本化讀取快取。每次讀取先取 MariaDB 的 epoch 和 revision，因此舊快取不會取代更新後的資料。Redis 不可用時需驗證身分的操作會失敗。密碼採各自隨機鹽值的 scrypt 雜湊；JWT 由 jose 固定驗證 HS256，登出刪除 Redis 會話。外部主機部署需要自行提供 TLS、資料備份、密碼管理及資源監控。
+- **資料生成**　每個工位使用固定種子。合成服務按請求產生每批 12 筆採樣，寫入成功才推進模擬時間。拖曳或重播圖表不會改動資料。
+- **告警判定**　這套獨立設計的展示規則將本次讀值的 30% 加上前次平滑值的 70%。折頁壓輪的平滑負載連續三筆達到 54 N 才告警，連續四筆低於或等於 51 N 才復原。
+- **資料一致性**　MariaDB 在同一筆交易內檢查版本並更新設備、事件和工單。兩人同時操作時，較舊的版本會收到 `409`，重新載入後即可核對最新進度。
+- **登入與權限**　API 驗證 JWT、Redis 中的登入狀態及帳號角色。登出會撤銷該次登入。設備快取依資料版本區分，保留 60 秒。
 
-詳見[實際 REST API 與錯誤碼](docs/api.md)。
+詳見 [REST API、請求參數與錯誤碼](docs/api.md) 和 [MariaDB 資料表定義](server/schema.sql)。
 
-## 驗證與交付
+## 環境變數
 
-執行 `npm ci`、`npm run typecheck`、`npm run build`、`npm test`。整合測試會重置並操作測試空間，請使用專用測試資料庫與帳號。啟動獨立完整系統後，在 PowerShell 執行：
+[`.env.example`](.env.example) 列出基本欄位。首次使用請執行 `node scripts/init.mjs`。帳號建立後，修改 `.env` 不會同步變更資料庫內的登入密碼。
 
-```powershell
-$env:LW_TEST_RUN = '1'
-node --env-file=.env --test test/api.test.mjs
-$env:BROWSER_CHANNEL = 'msedge'
-node --env-file=.env scripts/browser.mjs
+| 設定 | 用途與預設值 |
+| --- | --- |
+| `OP_PASSWORD`、`VIEW_PASSWORD` | 首次建立操作員與唯讀者時使用的兩組不同密碼 |
+| `JWT_SECRET` | 初始化程式產生的 32 位元組亂數金鑰，採十六進位表示 |
+| `DB_PASSWORD`、`DB_ROOT_PASSWORD`、`REDIS_PASSWORD` | 資料庫帳號、資料庫管理員及 Redis 密碼。本機自管模式使用既有服務的連線密碼 |
+| `WEB_PORT`、`PUBLIC_ORIGIN` | 預設 `4173` 與 `http://127.0.0.1:4173`。需與瀏覽器實際開啟的來源一致 |
+| `DB_HOST`、`DB_PORT`、`DB_NAME`、`DB_USER` | 本機預設 `127.0.0.1`、`3306`、`linewatch`、`linewatch` |
+| `REDIS_HOST`、`REDIS_PORT` | 本機預設 `127.0.0.1`、`6379` |
+| `PORT`、`DEVICE_PORT`、`DEVICE_URL` | 本機 API 預設 `4173`，須與 `WEB_PORT` 相同。設備服務預設 `4175`，`DEVICE_URL` 預設 `http://127.0.0.1:4175` |
+| `SESSION_SECONDS` | 本機登入有效秒數，預設 `1800`，範圍 `1–86400` |
+
+## 專案結構
+
+| 路徑 | 內容 |
+| --- | --- |
+| [`src/`](src/) | Vue 頁面、趨勢圖、登入與 Pinia 狀態管理 |
+| [`server/`](server/) | REST API、設備服務、告警與工單規則、資料存取 |
+| [`deploy/`](deploy/) | Nginx 靜態檔案與 API 代理設定 |
+| [`scripts/`](scripts/) | 初始化、服務啟動、工作空間與瀏覽器測試 |
+| [`test/`](test/) | 單元、API、資料保存及登入到期測試 |
+| [`docs/`](docs/) | API 參考文件與實測截圖 |
+
+## 測試與交付
+
+在已安裝相依套件的專案目錄執行以下檢查，不必先啟動資料庫。
+
+```sh
+npm run typecheck
+npm test
+npm run build
 ```
 
-儲存層測試 `node --env-file=.env --test test/persistence.test.mjs test/expiry.test.mjs` 需要能直連專屬 MariaDB 與 Redis，連接埠依環境設定。Compose 環境由 CI 在內部網路執行。瀏覽器測試可改用 Playwright Chromium，清除 BROWSER_CHANNEL 後先執行 `npx playwright install chromium`。測試覆蓋桌機 1440×1080、手機 390×844、角色、重播、維護、查詢、重置與 CSV，更新四張純網頁截圖。
+[GitHub Actions](.github/workflows/linewatch.yml) 會在分支推送與 Pull Request 上啟動完整的 Compose 環境，執行 API 與儲存層測試，重啟 MariaDB 和 Redis 後驗證資料，再用 Chromium 跑桌機及手機操作。詳見[如何在本機重現測試](CONTRIBUTING.md#整合測試)。
 
-GitHub Actions 在分支、PR 與版本標籤驗證乾淨安裝、型別、建置、測試、五個容器的健康狀態、真實 API、儲存層、重啟與瀏覽器流程。只有 v主版.次版.修訂號 的版本標籤在驗證通過後進入 release 環境，以 packages:write 發布驗證工作實際使用的三個 GHCR 映像，並上傳含 Compose、初始化程式及 images.env 的版本化壓縮檔。啟用前須開放 Actions／GHCR 寫入權限並由管理者設定 release 環境審核與標籤保護。交付檔由 Actions artifacts 取得，保存時間依倉庫設定。解壓後執行 `node scripts/init.mjs`，使用 `docker compose --env-file .env --env-file images.env pull` 及 `docker compose --env-file .env --env-file images.env up --no-build --wait -d`。工作流程沒有連線至部署主機的步驟。
+通過驗證的 `vX.Y.Z` 版本標籤可觸發映像與 Compose 套件交付。一般分支推送只做驗證。發版設定與套件使用方式請見[版本交付](CONTRIBUTING.md#版本交付)。
+
+## Roadmap
+
+以下是可討論的改進方向，歡迎在[議題區](https://github.com/hakuei0115/linewatch-demo/issues)提出使用情境。
+
+- [ ] 讓使用者自訂合成負載情境，儲存後可再次重播。
+- [ ] 在同一條時間軸對照負載變化、告警和工單階段。
+- [ ] 依模擬時間區間篩選事件，並沿用該範圍匯出 CSV。
+
+## 參與開發
+
+歡迎回報問題、改善文件或提交 Pull Request。請先閱讀[貢獻指南](CONTRIBUTING.md)，範例與測試一律使用合成資料。
+
+## 授權與致謝
+
+Linewatch 採用 [MIT 授權](LICENSE)，著作權人為 [hakuei0115](https://github.com/hakuei0115)。
+
+感謝 [Vue](https://vuejs.org/)、[Pinia](https://pinia.vuejs.org/)、[Element Plus](https://element-plus.org/)、[MariaDB](https://mariadb.org/)、[Redis](https://redis.io/) 與 [Playwright](https://playwright.dev/) 社群提供開發與測試工具。
