@@ -10,9 +10,13 @@
     "start": "npm run build && node server/http.mjs",
     "build": "vue-tsc --noEmit && vite build",
     "test": "node --test test/*.test.mjs",
-    "serve": "node server/http.mjs"
+    "serve": "node server/http.mjs",
+    "typecheck": "vue-tsc --noEmit",
+    "test:browser": "node scripts/browser.mjs"
   },
   "dependencies": {
+    "@element-plus/icons-vue": "2.3.2",
+    "element-plus": "2.14.10",
     "vue": "3.5.32"
   },
   "devDependencies": {

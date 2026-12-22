@@ -1,6 +1,35 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import Machine from './Machine.vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import {
+  ElButton,
+  ElConfigProvider,
+  ElDialog,
+  ElDrawer,
+  ElForm,
+  ElFormItem,
+  ElIcon,
+  ElOption,
+  ElPagination,
+  ElSelect,
+  ElStep,
+  ElSteps,
+  ElTable,
+  ElTableColumn,
+  ElTag,
+  ElMessage,
+} from 'element-plus'
+import zhTw from 'element-plus/es/locale/lang/zh-tw'
+import {
+  Monitor,
+  CircleCheck,
+  Warning,
+  Tickets,
+  Menu,
+  Timer,
+  Download,
+  RefreshLeft,
+} from '@element-plus/icons-vue'
+import NavPanel from './NavPanel.vue'
 import Trend from './Trend.vue'
 import type { State, Entry } from './types'
 const state = ref<State>(),
@@ -11,8 +40,7 @@ const state = ref<State>(),
 const kind = ref(''),
   filterDevice = ref(''),
   busy = ref(false),
-  message = ref(''),
-  resetDialog = ref<HTMLDialogElement>()
+  resetDialog = ref(false)
 const d = computed(
   () => state.value!.devices.find((x) => x.id === selected.value)!,
 )
@@ -55,7 +83,7 @@ async function history(first = false) {
       total.value = v.total
     }
   } catch (e) {
-    message.value = (e as Error).message
+    ElMessage.error((e as Error).message)
   }
 }
 async function refresh() {
@@ -77,13 +105,13 @@ async function change(
       ...extra,
     })
     await refresh()
-    message.value = notice
+    ElMessage.success(notice)
   } catch (e) {
-    message.value = (e as Error).message
+    ElMessage.error((e as Error).message)
     await refresh()
   } finally {
     busy.value = false
-    resetDialog.value?.close()
+    resetDialog.value = false
   }
 }
 onMounted(async () => {
@@ -91,7 +119,7 @@ onMounted(async () => {
     await api('session', {})
     await refresh()
   } catch (e) {
-    message.value = (e as Error).message
+    ElMessage.error((e as Error).message)
   }
 })
 const actionName = computed(() =>
@@ -122,227 +150,425 @@ function act(action: string) {
       (captions[action] || (action === 'inject' ? '偏移負載' : '基準負載')),
   )
 }
-function move(n: number) {
-  page.value += n
-  void history()
-}
 function clock(t: number) {
   return new Date((8 * 3600 + t) * 1000).toISOString().slice(11, 19)
 }
+
+const viewport = window.matchMedia('(max-width: 760px)')
+const narrow = ref(viewport.matches)
+function resize() {
+  narrow.value = viewport.matches
+}
+onMounted(() => viewport.addEventListener('change', resize))
+onUnmounted(() => viewport.removeEventListener('change', resize))
+const view = ref('設備總覽'),
+  mobileNav = ref(false),
+  detail = ref<Entry>()
+function navigate(name: string) {
+  view.value = name
+  mobileNav.value = false
+  window.scrollTo(0, 0)
+}
+function deviceEvents(id: string) {
+  filterDevice.value = id
+  kind.value = ''
+  navigate('事件紀錄')
+  void history(true)
+}
+const alarms = computed(
+  () => state.value!.devices.filter((v) => v.alarm).length,
+)
+const workCount = computed(
+  () =>
+    state.value!.devices.flatMap((v) => v.orders).filter((o) => o.phase < 3)
+      .length,
+)
+const metrics = computed(() => [
+  {
+    label: '監測設備',
+    value: state.value!.devices.length,
+    unit: '台',
+    icon: Monitor,
+    color: 'blue',
+  },
+  {
+    label: '穩定運行',
+    value: state.value!.devices.length - alarms.value,
+    unit: '台',
+    icon: CircleCheck,
+    color: 'green',
+  },
+  {
+    label: '負載告警',
+    value: alarms.value,
+    unit: '台',
+    icon: Warning,
+    color: 'orange',
+  },
+  {
+    label: '未結工單',
+    value: workCount.value,
+    unit: '張',
+    icon: Tickets,
+    color: 'purple',
+  },
+])
 </script>
 <template>
-  <div v-if="state" class="shell">
-    <aside>
-      <div class="brand">
-        <svg width="33" height="33" viewBox="0 0 33 33" aria-hidden="true">
-          <rect width="33" height="33" rx="8" fill="#c1e3a4" />
-          <path
-            d="M6 11v13h9l4-15 4 14 4-13"
-            fill="none"
-            stroke="#173932"
-            stroke-width="3"
-            stroke-linejoin="round"
-          /></svg
-        >Linewatch
-      </div>
-      <div class="sidegroup">
-        <small>工作空間</small><a class="nav" href="#main">▦　設備監測台</a
-        ><a href="#events">≡　事件紀錄</a>
-      </div>
-      <div class="sidegroup">
-        <small>設備索引</small
-        ><button
-          v-for="v in state.devices"
-          :key="v.id"
-          :class="{ sel: v.id === selected }"
-          :aria-pressed="v.id === selected"
-          @click="selected = v.id"
-        >
-          <i :class="['lamp', v.alarm ? 'hot' : '']"></i>{{ v.name
-          }}<code>{{ v.id }}</code>
-        </button>
-      </div>
-      <footer>
-        <span class="lamp"></span> 本機展示空間<br /><small
-          >合成資料 · 固定種子 7319</small
-        >
-      </footer>
-    </aside>
-    <main id="main">
-      <div class="top">
-        <span>紙作工坊 <b>/</b> 風琴紙燈線</span
-        ><label
-          >展示角色
-          <select
-            :value="state.role"
-            :disabled="busy"
-            @change="
-              change(
-                'role',
-                { role: ($event.target as HTMLSelectElement).value },
-                '已切換展示權限',
-              )
-            "
-          >
-            <option value="operator">操作員</option>
-            <option value="viewer">唯讀者</option>
-          </select></label
-        >
-      </div>
-      <div class="title">
-        <div>
-          <small>OPERATIONS CONSOLE　/　合成展示</small>
-          <h1>設備監測台</h1>
-        </div>
-        <div class="time">
-          <small>模擬時間</small><code>{{ clock(state.tick) }}</code>
-        </div>
-      </div>
-      <section class="hero">
-        <div class="heroText">
-          <span class="tag">{{ d.id }}</span
-          ><span class="on" :class="{ alert: d.alarm }"
-            >● {{ d.alarm ? '負載告警' : '穩定運行' }}</span
-          >
-          <h2>{{ d.name }}</h2>
-          <p>風琴紙燈線 <span>/</span> {{ d.stage }}工位</p>
-          <div class="readings">
-            <div>
-              <small>最新負載</small
-              ><strong>{{ d.points.at(-1)!.raw.toFixed(1) }} <em>N</em></strong>
-            </div>
-            <div>
-              <small>平滑負載</small
-              ><strong>{{ d.points.at(-1)!.avg.toFixed(1) }} <em>N</em></strong>
-            </div>
-            <div>
-              <small>告警門檻</small><strong>{{ d.limit }} <em>N</em></strong>
-            </div>
+  <el-config-provider :locale="zhTw">
+    <div v-if="state" class="shell">
+      <aside><NavPanel :active="view" @navigate="navigate" /></aside>
+      <el-drawer
+        v-model="mobileNav"
+        direction="ltr"
+        size="245px"
+        title="工作空間導覽"
+        :with-header="false"
+        class="navdrawer"
+        ><NavPanel :active="view" @navigate="navigate"
+      /></el-drawer>
+      <main>
+        <header class="topbar">
+          <div class="crumb">
+            <el-button
+              class="menutoggle"
+              :icon="Menu"
+              aria-label="開啟導覽"
+              @click="mobileNav = true"
+            /><el-icon class="desktoponly"><Monitor /></el-icon
+            ><span class="desktoponly">紙作工坊</span
+            ><i class="desktoponly">/</i><b>風琴紙燈線</b>
           </div>
-        </div>
-        <figure>
-          <Machine :stage="d.stage" />
-          <figcaption>工位結構示意　/　{{ d.id }}</figcaption>
-        </figure>
-      </section>
-      <div class="grid">
-        <Trend :device="d" />
-        <section class="panel work">
-          <header class="panelhead">
-            <div>
-              <small>MAINTENANCE</small>
-              <h2>維護工單</h2>
-            </div>
-            <span class="unit">{{ order ? order.key : '尚未開單' }}</span>
-          </header>
-          <div class="reason" :class="{ raised: d.alarm }">
-            <b>{{ d.alarm ? '平滑負載持續超標' : '負載位於監測範圍' }}</b>
-            <p>
-              {{
-                d.alarm
-                  ? '已達連續超標條件，可追蹤此事件。'
-                  : '可透過下方模擬控制觀察告警。'
-              }}
-            </p>
+          <div class="tools">
+            <el-tag type="info" effect="plain">合成資料</el-tag
+            ><el-select
+              aria-label="展示角色"
+              :model-value="state.role"
+              :disabled="busy"
+              @change="(role) => change('role', { role }, '已切換展示角色')"
+              ><el-option label="操作員" value="operator" /><el-option
+                label="唯讀者"
+                value="viewer"
+            /></el-select>
           </div>
-          <div class="steps">
-            <span
-              v-for="(s, i) in phase"
-              :key="s"
-              :class="{ past: order && i <= order.phase }"
-              ><i></i>{{ s }}</span
-            >
-          </div>
-          <button class="primary" :disabled="!allowed" @click="act(actionName)">
-            {{ captions[actionName] }}　→
-          </button>
-          <p v-if="order?.phase === 2 && d.alarm" class="hint">
-            復檢前請回復基準並確認告警解除。
-          </p>
-          <div class="sim">
-            <small>模擬控制 · 每次 12 點</small>
-            <div>
-              <button :disabled="locked" @click="act('inject')">
-                ＋ 注入偏移</button
-              ><button :disabled="locked" @click="act('recover')">
-                ↺ 回復基準
-              </button>
-            </div>
-          </div>
-        </section>
-      </div>
-      <section id="events" class="panel events">
-        <header class="panelhead">
-          <div>
-            <small>EVENT JOURNAL</small>
-            <h2>事件紀錄</h2>
-          </div>
-          <a class="export" :href="'/api/export?' + params" download
-            >↓ 匯出 CSV</a
-          >
         </header>
-        <div class="filters">
-          <select
-            aria-label="篩選設備"
-            v-model="filterDevice"
-            @change="history(true)"
+        <div class="content">
+          <div class="pagehead">
+            <div>
+              <small class="eyebrow">{{
+                view === '設備總覽'
+                  ? 'EQUIPMENT OVERVIEW'
+                  : view === '事件紀錄'
+                    ? 'EVENT JOURNAL'
+                    : 'MAINTENANCE'
+              }}</small>
+              <h1>{{ view }}</h1>
+            </div>
+            <div class="simclock">
+              <el-icon><Timer /></el-icon><span>模擬時間</span
+              ><b>{{ clock(state.tick) }}</b>
+            </div>
+          </div>
+
+          <template v-if="view === '設備總覽'">
+            <div class="metrics">
+              <div v-for="m in metrics" :key="m.label" class="metric">
+                <div>
+                  <label>{{ m.label }}</label
+                  ><strong
+                    >{{ m.value }} <small>{{ m.unit }}</small></strong
+                  >
+                </div>
+                <el-icon :class="['metricicon', m.color]"
+                  ><component :is="m.icon"
+                /></el-icon>
+              </div>
+            </div>
+            <div class="monitorgrid">
+              <Trend :device="d" />
+              <section class="panel stations">
+                <header>
+                  <h2>監測工位</h2>
+                  <small>選取設備以查看負載</small>
+                </header>
+                <button
+                  v-for="v in state.devices"
+                  :key="v.id"
+                  :aria-pressed="selected === v.id"
+                  :class="['station', { active: selected === v.id }]"
+                  @click="selected = v.id"
+                >
+                  <div>
+                    <code>{{ v.id }}</code
+                    ><b>{{ v.name }}</b>
+                  </div>
+                  <div class="stationreading">
+                    <span :class="['lamp', { alarm: v.alarm }]"></span
+                    >{{ v.points.at(-1)!.raw.toFixed(1) }} <small>N</small>
+                  </div>
+                </button>
+                <el-button
+                  class="wide"
+                  :icon="Tickets"
+                  @click="navigate('維護工單')"
+                  >前往維護工單</el-button
+                >
+              </section>
+            </div>
+            <section class="panel">
+              <header class="row">
+                <h2>設備狀態</h2>
+                <small>共 {{ state.devices.length }} 台設備</small>
+              </header>
+              <el-table :data="state.devices"
+                ><el-table-column label="設備" min-width="114"
+                  ><template #default="{ row }"
+                    ><strong>{{ row.name }}</strong
+                    ><small class="sub">{{ row.id }}</small></template
+                  ></el-table-column
+                >
+                <el-table-column
+                  prop="stage"
+                  label="工位"
+                  min-width="100"
+                  v-if="!narrow"
+                />
+                <el-table-column label="運行狀態" min-width="96"
+                  ><template #default="{ row }"
+                    ><el-tag
+                      :type="row.alarm ? 'warning' : 'success'"
+                      effect="light"
+                      >{{ row.alarm ? '負載告警' : '穩定運行' }}</el-tag
+                    ></template
+                  ></el-table-column
+                >
+                <el-table-column label="最新負載" min-width="90" v-if="!narrow"
+                  ><template #default="{ row }"
+                    >{{ row.points.at(-1).raw.toFixed(1) }} N</template
+                  ></el-table-column
+                ><el-table-column label="事件" width="84"
+                  ><template #default="{ row }"
+                    ><el-button
+                      link
+                      type="primary"
+                      @click="deviceEvents(row.id)"
+                      >查事件</el-button
+                    ></template
+                  ></el-table-column
+                ></el-table
+              >
+            </section>
+          </template>
+
+          <section v-if="view === '事件紀錄'" class="panel">
+            <header class="row">
+              <h2>事件明細</h2>
+              <el-button
+                tag="a"
+                :href="'/api/export?' + params"
+                download
+                :icon="Download"
+                >匯出 CSV</el-button
+              >
+            </header>
+            <el-form inline class="filters"
+              ><el-form-item label="設備"
+                ><el-select
+                  aria-label="篩選設備"
+                  v-model="filterDevice"
+                  placeholder="全部設備"
+                  clearable
+                  @change="history(true)"
+                  ><el-option
+                    v-for="v in state.devices"
+                    :key="v.id"
+                    :label="v.name"
+                    :value="v.id" /></el-select></el-form-item
+              ><el-form-item label="類型"
+                ><el-select
+                  aria-label="篩選類型"
+                  v-model="kind"
+                  placeholder="全部類型"
+                  clearable
+                  @change="history(true)"
+                  ><el-option
+                    v-for="k in ['啟動', '告警', '復原', '工單', '模擬']"
+                    :key="k"
+                    :value="k" /></el-select></el-form-item
+            ></el-form>
+            <el-table :data="entries" empty-text="目前條件沒有事件"
+              ><el-table-column label="模擬時間" min-width="95"
+                ><template #default="{ row }"
+                  ><code>{{ clock(row.tick) }}</code></template
+                ></el-table-column
+              ><el-table-column
+                label="設備"
+                prop="device"
+                min-width="72"
+              /><el-table-column label="類型" min-width="65"
+                ><template #default="{ row }"
+                  ><el-tag :type="row.kind === '告警' ? 'warning' : 'info'">{{
+                    row.kind
+                  }}</el-tag></template
+                ></el-table-column
+              ><el-table-column
+                label="紀錄"
+                prop="detail"
+                min-width="180"
+                v-if="!narrow"
+              /><el-table-column width="56"
+                ><template #default="{ row }"
+                  ><el-button link type="primary" @click="detail = row as Entry"
+                    >明細</el-button
+                  ></template
+                ></el-table-column
+              ></el-table
+            >
+            <div class="paging">
+              <small>{{ total }} 筆紀錄</small
+              ><el-pagination
+                layout="prev, pager, next"
+                :pager-count="5"
+                :page-size="5"
+                :total="total"
+                v-model:current-page="page"
+                @current-change="history()"
+              />
+            </div>
+          </section>
+
+          <template v-if="view === '維護工單'">
+            <section class="panel work">
+              <header class="row">
+                <div>
+                  <small>設備維護</small>
+                  <h2>
+                    {{ d.name }} <code>{{ d.id }}</code>
+                  </h2>
+                </div>
+                <el-select aria-label="工單設備" v-model="selected"
+                  ><el-option
+                    v-for="v in state.devices"
+                    :key="v.id"
+                    :label="v.name"
+                    :value="v.id"
+                /></el-select>
+              </header>
+              <div class="workbody">
+                <div class="row">
+                  <div>
+                    <small>目前工單</small>
+                    <h3>{{ order?.key || '尚未開單' }}</h3>
+                  </div>
+                  <el-tag :type="d.alarm ? 'warning' : 'success'">{{
+                    d.alarm ? '負載告警' : '穩定運行'
+                  }}</el-tag>
+                </div>
+                <el-steps
+                  :active="order ? (order.phase === 3 ? 4 : order.phase) : -1"
+                  finish-status="success"
+                  align-center
+                  ><el-step v-for="s in phase" :key="s" :title="s"
+                /></el-steps>
+                <p>
+                  {{
+                    order?.phase === 2 && d.alarm
+                      ? '請回復基準，待負載告警解除後結案。'
+                      : !order && !d.alarm
+                        ? '設備發生告警後即可建立維護工單。'
+                        : '平滑負載 ' +
+                          d.points.at(-1)!.avg.toFixed(1) +
+                          ' N　／　告警門檻 ' +
+                          d.limit +
+                          ' N'
+                  }}
+                </p>
+                <el-button
+                  type="primary"
+                  :disabled="!allowed"
+                  @click="act(actionName)"
+                  >{{ captions[actionName] }}</el-button
+                >
+              </div>
+              <div class="sim row">
+                <div>
+                  <h2>模擬控制</h2>
+                  <small>每次加入 12 個採樣點</small>
+                </div>
+                <div>
+                  <el-button :disabled="locked" @click="act('inject')"
+                    >注入偏移</el-button
+                  ><el-button :disabled="locked" @click="act('recover')"
+                    >回復基準</el-button
+                  >
+                </div>
+              </div>
+            </section>
+            <section class="panel">
+              <header class="row">
+                <h2>設備工單歷程</h2>
+                <el-button link type="primary" @click="deviceEvents(d.id)"
+                  >查事件</el-button
+                >
+              </header>
+              <el-table
+                :data="[...d.orders].reverse()"
+                empty-text="此設備尚無工單"
+                ><el-table-column label="工單編號" prop="key" /><el-table-column
+                  label="告警次序"
+                  prop="episode"
+                /><el-table-column label="階段"
+                  ><template #default="{ row }"
+                    ><el-tag :type="row.phase === 3 ? 'success' : 'primary'">{{
+                      phase[row.phase]
+                    }}</el-tag></template
+                  ></el-table-column
+                ></el-table
+              >
+            </section></template
           >
-            <option value="">全部設備</option>
-            <option v-for="v in state.devices" :value="v.id">
-              {{ v.name }}
-            </option></select
-          ><select aria-label="篩選類型" v-model="kind" @change="history(true)">
-            <option value="">全部類型</option>
-            <option v-for="k in ['啟動', '告警', '復原', '工單', '模擬']">
-              {{ k }}
-            </option></select
-          ><span>{{ total }} 筆紀錄</span>
+          <footer class="row">
+            <small>完全合成資料 · 獨立本機示範</small
+            ><el-button
+              text
+              :disabled="locked"
+              :icon="RefreshLeft"
+              @click="resetDialog = true"
+              >重置展示</el-button
+            >
+          </footer>
         </div>
-        <ul>
-          <li v-for="e in entries" :key="e.id">
-            <code>{{ clock(e.tick) }}</code
-            ><span class="etype">{{ e.kind }}</span
-            ><code>{{ e.device }}</code
-            ><strong>{{ e.detail }}</strong>
-          </li>
-        </ul>
-        <p v-if="!entries.length">目前條件沒有事件。</p>
-        <div class="paging">
-          <button :disabled="page === 1" @click="move(-1)">上一頁</button
-          ><code>{{ page }} / {{ Math.max(1, Math.ceil(total / 5)) }}</code
-          ><button :disabled="page * 5 >= total" @click="move(1)">
-            下一頁
-          </button>
-        </div>
-      </section>
-      <div class="foot">
-        <p>
-          合成展示，所有負載與設備皆為虛構。角色切換供體驗權限，無登入驗證。<br />此瀏覽器使用獨立展示資料；重置會清除本空間的操作歷程。
-        </p>
-        <button :disabled="locked" @click="resetDialog?.showModal()">
-          重置展示
-        </button>
-      </div>
-      <dialog
-        ref="resetDialog"
-        class="reset-dialog panel"
-        aria-label="重置展示"
-      >
-        <h2>回到初始班次？</h2>
-        <p>這將清除本展示空間的工單與事件。</p>
-        <button autofocus @click="resetDialog?.close()">取消</button>
-        <button
-          class="primary"
+      </main>
+    </div>
+    <p v-else>正在開啟展示空間…</p>
+    <el-dialog
+      v-model="resetDialog"
+      title="回到初始班次？"
+      width="min(400px, 94vw)"
+      ><p>將清除本展示空間的工單與事件，並回復初始採樣。</p>
+      <template #footer
+        ><el-button @click="resetDialog = false">取消</el-button
+        ><el-button
+          type="primary"
           :disabled="locked"
           @click="change('reset', {}, '已回到初始班次')"
+          >確認重置</el-button
+        ></template
+      ></el-dialog
+    >
+    <el-dialog
+      :model-value="!!detail"
+      title="事件明細"
+      width="min(420px, 94vw)"
+      @close="detail = undefined"
+      ><template v-if="detail"
+        ><small
+          >{{ detail.device }} · {{ clock(detail.tick) }} ·
+          {{ detail.kind }}</small
         >
-          確認重置
-        </button>
-      </dialog>
-    </main>
-  </div>
-  <div v-if="message" role="status" class="toast">
-    {{ message }} <button aria-label="關閉提示" @click="message = ''">×</button>
-  </div>
-  <p v-if="!state">正在開啟展示空間…</p>
+        <h3>{{ detail.detail }}</h3>
+        <p>事件序號 #{{ detail.id }}</p></template
+      ></el-dialog
+    >
+  </el-config-provider>
 </template>
