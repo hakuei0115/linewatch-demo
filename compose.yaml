@@ -1,0 +1,75 @@
+services:
+  web:
+    image: ${IMAGE_PREFIX:-linewatch}-web:${VERSION:-local}
+    build: {context: ., target: web}
+    ports: ["127.0.0.1:${WEB_PORT:-4173}:8080"]
+    networks: [front]
+    depends_on: {api: {condition: service_healthy}}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+  api:
+    image: ${IMAGE_PREFIX:-linewatch}-api:${VERSION:-local}
+    build: {context: ., target: api}
+    networks: [front, data, sampling]
+    environment:
+      BIND_HOST: 0.0.0.0
+      DB_HOST: db
+      REDIS_HOST: redis
+      DEVICE_URL: http://device:4175
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://127.0.0.1:${WEB_PORT:-4173}}
+      DB_PASSWORD: ${DB_PASSWORD:?initialize .env}
+      JWT_SECRET: ${JWT_SECRET:?initialize .env}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?initialize .env}
+      OP_PASSWORD: ${OP_PASSWORD:?initialize .env}
+      VIEW_PASSWORD: ${VIEW_PASSWORD:?initialize .env}
+    depends_on: {db: {condition: service_healthy}, redis: {condition: service_healthy}, device: {condition: service_healthy}}
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:4173/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 24
+  device:
+    image: ${IMAGE_PREFIX:-linewatch}-device:${VERSION:-local}
+    build: {context: ., target: device}
+    networks: [sampling]
+    environment: {BIND_HOST: 0.0.0.0}
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:4175/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  db:
+    image: mariadb:11.4
+    networks: [data]
+    volumes: [database:/var/lib/mysql]
+    environment:
+      MARIADB_DATABASE: linewatch
+      MARIADB_USER: linewatch
+      MARIADB_PASSWORD: ${DB_PASSWORD:?initialize .env}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?initialize .env}
+    healthcheck:
+      test: ["CMD","healthcheck.sh","--connect","--innodb_initialized"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+  redis:
+    image: redis:7.4-alpine
+    networks: [data]
+    volumes: [sessions:/data]
+    environment: {REDISCLI_AUTH: "${REDIS_PASSWORD:?initialize .env}"}
+    command: ["sh","-ec","exec redis-server --requirepass \"$$REDISCLI_AUTH\" --appendonly yes --appendfsync always"]
+    healthcheck:
+      test: ["CMD","redis-cli","ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+networks:
+  front: {}
+  sampling: {internal: true}
+  data: {internal: true}
+volumes:
+  database: {}
+  sessions: {}

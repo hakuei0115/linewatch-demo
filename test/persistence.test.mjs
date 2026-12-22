@@ -1,51 +1,66 @@
-import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { test } from 'node:test'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, unlinkSync } from 'node:fs'
-import { makeServer } from '../server/http.mjs'
-
-test('SQLite 重新開啟後保留工單、事件及瀏覽器角色', async () => {
-  mkdirSync('.local', { recursive: true })
-  const file = '.local/' + randomUUID() + '.sqlite'
-  let server,
-    base,
-    cookie = ''
-  async function start() {
-    server = makeServer(file)
-    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-    base = 'http://127.0.0.1:' + server.address().port + '/api/'
-  }
-  async function stop() {
-    await new Promise((resolve) => server.close(resolve))
-  }
-  async function call(route, body) {
-    const response = await fetch(base + route, {
-      method: body ? 'POST' : 'GET',
-      headers: { cookie, 'content-type': 'application/json' },
-      body: body ? JSON.stringify(body) : undefined,
-    })
-    assert.ok(response.ok)
-    return response
-  }
+import {
+  pool,
+  redis,
+  transaction,
+  createSpace,
+  snapshot,
+  seed,
+  hashPassword,
+} from '../server/storage.mjs'
+test('真實 MariaDB 與 Redis：空間隔離、交易回滾、版本快取與 TTL', async (t) => {
+  assert.equal(process.env.LW_TEST_RUN, '1')
+  await redis.connect()
+  t.after(async () => {
+    redis.disconnect()
+    await pool.end()
+  })
+  const prefix = 'test-' + randomUUID(),
+    ids = []
+  const hash = await hashPassword(randomUUID())
   try {
-    await start()
-    cookie = (await call('session', {})).headers.get('set-cookie').split(';')[0]
-    const { epoch, until } = await (await call('state')).json()
-    await call('action', { epoch, until, id: 'FL-02', action: 'open' })
-    await call('role', { role: 'viewer' })
-    const expected = await (await call('state')).json()
-    await stop()
-    await start()
-    assert.deepEqual(await (await call('state')).json(), expected)
-    const events = await (
-      await call(
-        'events?kind=' + encodeURIComponent('工單') + '&epoch=' + epoch,
+    for (const suffix of ['a', 'b'])
+      ids.push(
+        await transaction((c) =>
+          createSpace(
+            c,
+            prefix + suffix + 'o',
+            prefix + suffix + 'v',
+            hash,
+            hash,
+          ),
+        ),
       )
-    ).json()
-    assert.equal(events.total, 1)
-    assert.equal(events.items[0].detail, 'FL-02/001 · 建立工單')
+    async function load(id) {
+      return transaction(async (c) => {
+        const [m] = await c.query('SELECT * FROM spaces WHERE id=?', [id])
+        return snapshot(c, id, m)
+      })
+    }
+    const [a, b] = await Promise.all(ids.map(load))
+    assert.notEqual(a.epoch, b.epoch)
+    const ttl = await redis.ttl(
+      'lw:state:' + ids[0] + ':' + a.epoch + ':' + a.until,
+    )
+    assert.ok(ttl > 0 && ttl <= 60)
+    await assert.rejects(
+      transaction(async (c) => {
+        await seed(c, ids[0])
+        throw Error('rollback')
+      }),
+    )
+    assert.deepEqual(await load(ids[0]), a)
+    await transaction((c) => seed(c, ids[0]))
+    assert.notEqual((await load(ids[0])).epoch, a.epoch)
+    assert.deepEqual(await load(ids[1]), b)
   } finally {
-    if (server?.listening) await stop()
-    unlinkSync(file)
+    for (const id of ids)
+      await transaction(async (c) => {
+        await c.query('DELETE FROM accounts WHERE space=?', [id])
+        await c.query('DELETE FROM devices WHERE space=?', [id])
+        await c.query('DELETE FROM spaces WHERE id=?', [id])
+      })
   }
 })

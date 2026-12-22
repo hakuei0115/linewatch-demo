@@ -7,16 +7,24 @@
     "node": ">=22.13.0"
   },
   "scripts": {
-    "start": "npm run build && node server/http.mjs",
+    "start": "npm run build && npm run serve",
     "build": "vue-tsc --noEmit && vite build",
-    "test": "node --test test/*.test.mjs",
-    "serve": "node server/http.mjs",
+    "test": "node --test test/model.test.mjs",
+    "serve": "node --env-file=.env scripts/native.mjs",
     "typecheck": "vue-tsc --noEmit",
-    "test:browser": "node scripts/browser.mjs"
+    "test:browser": "node scripts/browser.mjs",
+    "init": "node scripts/init.mjs",
+    "test:integration": "node --test test/api.test.mjs",
+    "test:storage": "node --test test/persistence.test.mjs test/expiry.test.mjs",
+    "local:windows": "node --env-file=.env scripts/windows-local.mjs"
   },
   "dependencies": {
     "@element-plus/icons-vue": "2.3.2",
     "element-plus": "2.14.10",
+    "ioredis": "6.2.0",
+    "jose": "6.3.1",
+    "mariadb": "3.5.6",
+    "pinia": "4.1.1",
     "vue": "3.5.32"
   },
   "devDependencies": {

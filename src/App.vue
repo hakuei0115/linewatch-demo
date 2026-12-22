@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   ElButton,
   ElConfigProvider,
@@ -31,63 +31,33 @@ import {
 } from '@element-plus/icons-vue'
 import NavPanel from './NavPanel.vue'
 import Trend from './Trend.vue'
-import type { State, Entry } from './types'
-const state = ref<State>(),
-  selected = ref('FL-02'),
-  page = ref(1),
-  total = ref(0),
-  entries = ref<Entry[]>([])
-const kind = ref(''),
-  filterDevice = ref(''),
-  busy = ref(false),
+import type { Entry } from './types'
+import { storeToRefs } from 'pinia'
+import { useAuth, useEquipment, useJournal, useOrders } from './stores'
+import Login from './Login.vue'
+const auth = useAuth(),
+  equipment = useEquipment(),
+  journal = useJournal()
+const { state, selected } = storeToRefs(equipment),
+  { page, total, entries, kind, filterDevice, params } = storeToRefs(journal)
+const busy = ref(false),
   resetDialog = ref(false)
+const orders = useOrders()
+const { orderPhase, orderPage, orderTotal, orderRows, orderQuery } =
+  storeToRefs(orders)
+watch([selected, orderPhase], () => {
+  orderPage.value = 1
+})
+watch(orderQuery, () => void orders.load())
 const d = computed(
   () => state.value!.devices.find((x) => x.id === selected.value)!,
 )
 const order = computed(() => d.value.orders.at(-1))
 const phase = ['待處理', '處理中', '待復檢', '已結案']
 const locked = computed(() => busy.value || state.value?.role === 'viewer')
-const params = computed(
-  () =>
-    new URLSearchParams({
-      device: filterDevice.value,
-      kind: kind.value,
-      page: String(page.value),
-      epoch: state.value!.epoch,
-      until: String(state.value!.until),
-    }),
-)
-async function api(route: string, body?: object) {
-  const r = await fetch(
-    '/api/' + route,
-    body
-      ? {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        }
-      : {},
-  )
-  const v = await r.json()
-  if (!r.ok) throw Error(v.error || '操作失敗')
-  return v
-}
-let loadNumber = 0
-async function history(first = false) {
-  if (first) page.value = 1
-  const n = ++loadNumber
-  try {
-    const v = await api('events?' + params.value)
-    if (n === loadNumber) {
-      entries.value = v.items
-      total.value = v.total
-    }
-  } catch (e) {
-    ElMessage.error((e as Error).message)
-  }
-}
+const history = journal.history
 async function refresh() {
-  state.value = await api('state')
+  await equipment.refresh()
   await history(true)
 }
 async function change(
@@ -98,30 +68,48 @@ async function change(
   if (busy.value) return
   busy.value = true
   try {
-    await api(route, {
-      epoch: state.value?.epoch,
-      until: state.value?.until,
-      id: selected.value,
-      ...extra,
-    })
+    await equipment.mutate(route, extra)
     await refresh()
     ElMessage.success(notice)
   } catch (e) {
     ElMessage.error((e as Error).message)
-    await refresh()
+    if (auth.user) await refresh()
   } finally {
     busy.value = false
     resetDialog.value = false
   }
 }
-onMounted(async () => {
+function clearSession() {
+  auth.user = null
+  equipment.$reset()
+  journal.$reset()
+  orders.$reset()
+  detail.value = undefined
+  resetDialog.value = false
+  view.value = '設備總覽'
+}
+async function enter() {
+  await auth.restore()
+}
+watch(
+  () => auth.user,
+  (user) => {
+    if (user) void refresh().catch((e) => ElMessage.error(e.message))
+  },
+)
+async function leave() {
   try {
-    await api('session', {})
-    await refresh()
+    await auth.logout()
+    clearSession()
   } catch (e) {
     ElMessage.error((e as Error).message)
   }
+}
+onMounted(() => {
+  window.addEventListener('session-ended', clearSession)
+  void enter().catch((e) => ElMessage.error(e.message))
 })
+onUnmounted(() => window.removeEventListener('session-ended', clearSession))
 const actionName = computed(() =>
   !order.value ||
   (order.value.phase === 3 && order.value.episode !== d.value.episode)
@@ -241,15 +229,10 @@ const metrics = computed(() => [
           </div>
           <div class="tools">
             <el-tag type="info" effect="plain">合成資料</el-tag
-            ><el-select
-              aria-label="展示角色"
-              :model-value="state.role"
-              :disabled="busy"
-              @change="(role) => change('role', { role }, '已切換展示角色')"
-              ><el-option label="操作員" value="operator" /><el-option
-                label="唯讀者"
-                value="viewer"
-            /></el-select>
+            ><span>{{
+              auth.user?.role === 'operator' ? '操作員' : '唯讀者'
+            }}</span
+            ><el-button size="small" @click="leave">登出</el-button>
           </div>
         </header>
         <div class="content">
@@ -365,7 +348,7 @@ const metrics = computed(() => [
               <h2>事件明細</h2>
               <el-button
                 tag="a"
-                :href="'/api/export?' + params"
+                :href="'/api/events.csv?' + params"
                 download
                 :icon="Download"
                 >匯出 CSV</el-button
@@ -511,9 +494,27 @@ const metrics = computed(() => [
                   >查事件</el-button
                 >
               </header>
-              <el-table
-                :data="[...d.orders].reverse()"
-                empty-text="此設備尚無工單"
+              <div class="filters">
+                <el-select
+                  aria-label="工單階段"
+                  v-model="orderPhase"
+                  clearable
+                  placeholder="全部階段"
+                  ><el-option
+                    v-for="(s, i) in phase"
+                    :key="s"
+                    :value="String(i)"
+                    :label="s"
+                /></el-select>
+                <el-button
+                  tag="a"
+                  download
+                  :href="'/api/work-orders.csv?' + orderQuery"
+                  :icon="Download"
+                  >匯出工單 CSV</el-button
+                >
+              </div>
+              <el-table :data="orderRows" empty-text="此設備尚無工單"
                 ><el-table-column label="工單編號" prop="key" /><el-table-column
                   label="告警次序"
                   prop="episode"
@@ -525,8 +526,16 @@ const metrics = computed(() => [
                   ></el-table-column
                 ></el-table
               >
-            </section></template
-          >
+              <div class="paging">
+                <small>{{ orderTotal }} 張工單</small
+                ><el-pagination
+                  layout="prev, pager, next"
+                  :page-size="5"
+                  v-model:current-page="orderPage"
+                  :total="orderTotal"
+                />
+              </div></section
+          ></template>
           <footer class="row">
             <small>完全合成資料 · 獨立本機示範</small
             ><el-button
@@ -540,6 +549,7 @@ const metrics = computed(() => [
         </div>
       </main>
     </div>
+    <Login v-else-if="!auth.user" />
     <p v-else>正在開啟展示空間…</p>
     <el-dialog
       v-model="resetDialog"

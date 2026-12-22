@@ -1,0 +1,12 @@
+**
+!package.json
+!package-lock.json
+!server/
+!server/**
+!src/
+!src/**
+!deploy/
+!deploy/web.conf
+!index.html
+!tsconfig.json
+!vite.config.ts

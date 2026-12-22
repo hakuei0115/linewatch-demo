@@ -6,14 +6,14 @@ export const stations = [
 export const phases = ['待處理', '處理中', '待復檢', '已結案']
 export function log(s, d, kind, detail) {
   s.events.push({
-    id: s.events.length + 1,
+    id: s.until === undefined ? s.events.length + 1 : ++s.until,
     tick: s.tick,
     device: d.id,
     kind,
     detail,
   })
 }
-function sample(s, d, raised) {
+export function generatePoint(d, raised) {
   d.seed = (Math.imul(1664525, d.seed) + 1013904223) >>> 0
   const n = ++d.count
   const raw = +(
@@ -22,6 +22,11 @@ function sample(s, d, raised) {
     (d.seed / 2 ** 32 - 0.5) * 2 +
     (raised ? 13 : 0)
   ).toFixed(2)
+  return { n, raw, seed: d.seed }
+}
+export function applyPoint(s, d, { n, raw, seed }) {
+  d.count = n
+  d.seed = seed
   const avg = d.points.length ? 0.3 * raw + 0.7 * d.points.at(-1).avg : raw
   d.points.push({ n, raw, avg })
   if (d.points.length > 60) d.points.shift()
@@ -55,7 +60,9 @@ export function initial() {
   for (const d of s.devices) log(s, d, '啟動', '開始固定種子採樣')
   for (let n = 1; n <= 60; n++) {
     s.tick++
-    s.devices.forEach((d, i) => sample(s, d, i === 0 && n >= 46))
+    s.devices.forEach((d, i) =>
+      applyPoint(s, d, generatePoint(d, i === 0 && n >= 46)),
+    )
   }
   return s
 }
@@ -65,7 +72,7 @@ export function act(s, id, action) {
   if (action === 'inject' || action === 'recover') {
     for (let i = 0; i < 12; i++) {
       s.tick++
-      sample(s, d, action === 'inject')
+      applyPoint(s, d, generatePoint(d, action === 'inject'))
     }
     log(
       s,

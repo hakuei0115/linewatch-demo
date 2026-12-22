@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
-import { makeServer } from '../server/http.mjs'
+if (process.env.LW_TEST_RUN !== '1')
+  throw Error('僅在獨立測試空間設定 LW_TEST_RUN=1')
+const url = process.env.PUBLIC_ORIGIN || 'http://127.0.0.1:4173'
 
 mkdirSync('docs', { recursive: true })
 mkdirSync('.local/browser', { recursive: true })
@@ -10,9 +12,6 @@ process.env.TMPDIR =
   process.env.TEMP =
   process.env.TMP =
     path.resolve('.local/browser')
-const server = makeServer(':memory:')
-await new Promise((r) => server.listen(0, '127.0.0.1', r))
-const url = 'http://127.0.0.1:' + server.address().port
 let browser
 try {
   browser = await chromium.launch(
@@ -37,7 +36,7 @@ try {
     await p.goto(url)
     const button = (n) => p.getByRole('button', { name: n, exact: true })
     const data = () =>
-      p.evaluate(async () => (await fetch('/api/state')).json())
+      p.evaluate(async () => (await fetch('/api/devices')).json())
     const nav = async (n) => {
       if (width < 761) await button('開啟導覽').click()
       await p.locator('nav:visible').getByRole('button', { name: n }).click()
@@ -63,7 +62,22 @@ try {
         animations: 'disabled',
       })
     }
-    await p.getByRole('heading', { name: '設備總覽' }).waitFor()
+    async function login(name, password) {
+      await p.getByRole('textbox', { name: '帳號' }).fill(name)
+      await p.getByLabel('密碼', { exact: true }).fill(password)
+      await button('登入').click()
+      await p.getByRole('heading', { name: '設備總覽' }).waitFor()
+    }
+    if (name === 'desktop') {
+      await p.getByRole('heading', { name: '登入設備後台' }).waitFor()
+      await shot('login')
+    }
+    await login('operator', process.env.OP_PASSWORD)
+    await button('重置展示').click()
+    await button('確認重置').click()
+    await p.getByText('已回到初始班次', { exact: true }).waitFor()
+    await p.locator('.el-message').first().waitFor({ state: 'hidden' })
+
     const before = await data()
     await p.locator('.station').filter({ hasText: '紙帶送料' }).click()
     await p
@@ -105,22 +119,30 @@ try {
       await p.locator('.el-message').first().waitFor({ state: 'hidden' })
       await shot('workorder')
     }
+    await choose('工單階段', '已結案')
+    await p.getByText('1 張工單').waitFor()
+    const orderDownload = p.waitForEvent('download')
+    await p.getByRole('link', { name: '匯出工單 CSV' }).click()
+    assert.equal((await orderDownload).suggestedFilename(), 'work-orders.csv')
     await button('查事件').click()
     await p.locator('.el-pager').getByText('2', { exact: true }).click()
     await choose('篩選類型', '工單')
     await p.getByText('4 筆紀錄').waitFor()
     const download = p.waitForEvent('download')
     await p.getByRole('link', { name: '匯出 CSV' }).click()
-    assert.equal((await download).suggestedFilename(), 'linewatch-events.csv')
+    assert.equal((await download).suggestedFilename(), 'events.csv')
     await fit()
-    await choose('展示角色', '唯讀者')
+    await button('登出').click()
+    await login('viewer', process.env.VIEW_PASSWORD)
     await p.waitForFunction(
       () => document.querySelector('footer button').disabled,
     )
     await p.reload()
     await nav('維護工單')
     assert.ok(await button('注入偏移').isDisabled())
-    await choose('展示角色', '操作員')
+    await button('登出').click()
+    await login('operator', process.env.OP_PASSWORD)
+    await nav('維護工單')
     await button('注入偏移').click()
     await button('建立維護工單').waitFor()
     await button('重置展示').click()
@@ -137,5 +159,4 @@ try {
   }
 } finally {
   await browser?.close()
-  await new Promise((r) => server.close(r))
 }

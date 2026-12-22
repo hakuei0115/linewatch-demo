@@ -1,0 +1,76 @@
+name: Linewatch
+on:
+  pull_request:
+  push:
+    branches: ['**']
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: 22, cache: npm}
+      - run: npm ci
+      - run: npm run typecheck && npm run build && npm test
+      - run: npm run init && docker compose config -q && docker compose up --build --wait --wait-timeout 180
+      - run: node --env-file=.env --test test/api.test.mjs
+        env: {LW_TEST_RUN: '1'}
+      - run: docker compose run --rm --no-deps -v "$PWD/test:/app/test:ro" -e LW_TEST_RUN=1 api node --test test/persistence.test.mjs test/expiry.test.mjs
+      - run: docker compose restart db redis && docker compose up --wait --wait-timeout 120
+      - run: node --env-file=.env scripts/check-persisted.mjs
+        env: {LW_TEST_RUN: '1'}
+      - run: npx playwright install --with-deps chromium
+      - run: node --env-file=.env scripts/browser.mjs
+        env: {LW_TEST_RUN: '1'}
+      - name: Save tested images for version tags
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        run: docker image save linewatch-web:local linewatch-api:local linewatch-device:local | gzip > tested-images.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        with: {name: tested-images, path: tested-images.tar.gz, retention-days: 1, compression-level: 0}
+      - run: docker compose down -v
+        if: always()
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: release
+    permissions: {contents: read, packages: write}
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - name: Validate version and package namespace
+        env: {TAG: "${{ github.ref_name }}", REPOSITORY: "${{ github.repository }}"}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "VERSION=$TAG" >> "$GITHUB_ENV"
+          echo "IMAGE_PREFIX=ghcr.io/${REPOSITORY,,}" >> "$GITHUB_ENV"
+      - name: Sign in to GHCR
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - uses: actions/download-artifact@v4
+        with: {name: tested-images}
+      - name: Publish verified revision and package
+        run: |
+          node scripts/init.mjs
+          docker image load -i tested-images.tar.gz
+          for service in web api device; do
+            docker tag "linewatch-$service:local" "$IMAGE_PREFIX-$service:$VERSION"
+          done
+          docker compose push web api device
+          mkdir -p package/scripts
+          cp compose.yaml README.md package/
+          cp -r docs package/
+          cp scripts/init.mjs package/scripts/
+          printf 'IMAGE_PREFIX=%s\nVERSION=%s\n' "$IMAGE_PREFIX" "$VERSION" > package/images.env
+          tar -czf "linewatch-$VERSION.tar.gz" -C package .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linewatch-${{ github.ref_name }}
+          path: linewatch-*.tar.gz
+          if-no-files-found: error
